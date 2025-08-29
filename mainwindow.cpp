@@ -10,17 +10,17 @@ MainWindow::MainWindow(QWidget *parent)
 {
     this->setWindowTitle("服务器1.3");
     //托盘界面
-    {
-        QSystemTrayIcon* tray = new QSystemTrayIcon(this);
-        QMenu* menu = new QMenu(this);
-        tray->show();
-        QAction* action_exit = new QAction(menu);
-        tray->setContextMenu(menu);
-        menu->addAction(action_exit);
-        connect(action_exit,&QAction::triggered,this,[=](){
-            this->close();
-        });
-    }
+    // {
+    //     QSystemTrayIcon* tray = new QSystemTrayIcon(this);
+    //     QMenu* menu = new QMenu(this);
+    //     tray->show();
+    //     QAction* action_exit = new QAction(menu);
+    //     tray->setContextMenu(menu);
+    //     menu->addAction(action_exit);
+    //     connect(action_exit,&QAction::triggered,this,[=](){
+    //         this->close();
+    //     });
+    // }
 
     this->server=new QTcpServer(this);
     this->socket_udp_server = new QUdpSocket(this);
@@ -142,30 +142,6 @@ MainWindow::~MainWindow()
 
 QByteArray MainWindow::readSocket(QTcpSocket *socket)
 {
-    // static QHash<QTcpSocket*, quint32> expectedSizes;  // 保存待接收数据长度
-
-    // QDataStream in(socket);
-    // in.setVersion(QDataStream::Qt_5_15);  // 必须与发送方一致
-
-    // if (!expectedSizes.contains(socket)) {
-    //     if (socket->bytesAvailable() < static_cast<qint32>(sizeof(quint32)))
-    //         return QByteArray();  // 数据不足，等待下次
-
-    //     in >> expectedSizes[socket];  // 读取8字节长度头
-    // }
-
-    // // 阶段2：检查数据体是否完整
-    // if (socket->bytesAvailable() < static_cast<qint32>(expectedSizes[socket]))
-    //     return QByteArray();  // 数据不足，等待下次
-
-    // // 阶段3：读取实际内容（不含长度头）
-    // QByteArray content;
-    // in>>content;
-    // // 清理状态
-    // expectedSizes.remove(socket);
-
-    // return content;  // 返回纯内容
-    // static QHash<QTcpSocket*, quint32> expectedSizes;
     static QHash<QTcpSocket*,QByteArray> buffers;
 
     if(buffers[socket].isEmpty()){
@@ -182,13 +158,17 @@ QByteArray MainWindow::readSocket(QTcpSocket *socket)
         buffers[socket]=buffers[socket].mid(in.device()->pos());
         // in.device()->seek(0);
     }else{
-        in.rollbackTransaction();
+        if (in.status() == QDataStream::ReadPastEnd) {
+            qDebug()<<"QDataStream正常等待更多数据";
+        }else if (in.status() == QDataStream::Ok) {
+            qDebug()<<"事务为空";
+        }else {
+            //发生错误，回滚
+            in.rollbackTransaction();
+        }
     }
 
-    // expectedSizes.remove(socket);
-
     return content;
-
 }
 
 void MainWindow::readMsg(const QByteArray &msg,QTcpSocket* socket)
@@ -209,7 +189,7 @@ void MainWindow::readMsg(const QByteArray &msg,QTcpSocket* socket)
     if(first_char=='/'){
         char second_char=data[1];
         data=data.mid(2);//移除/s/a等
-        QList<char> general={'s','a','f','d','r','i','h','u','g'};
+        QList<char> general={'s','a','f','d','i','h','u','g','v'};
         /*
         发送消息send,添加好友add,被接受好友申请（直接添加）friend,被删除好友delete
         申请视频通话request,通话时传递视频帧image,被挂断hang up
@@ -368,10 +348,15 @@ void MainWindow::readMsg(const QByteArray &msg,QTcpSocket* socket)
                 QSqlQuery query(db);
                 QString sql=QString("update account set profile=:profile where id=:id;");
                 query.prepare(sql);
-                query.bindValue(":profile",profile);
+                query.bindValue(":profile",profile,QSql::In | QSql::Binary);
                 query.bindValue(":id",id);
+
+                qDebug()<<"profile:"<<profile;
+
                 if(query.exec()){
                     sendMsg(socket,"",'s');
+                    while (query.next()) {}//空转清空结果集
+                    query.finish();
                 }else{
                     sendMsg(socket,"",'f');
                 }
@@ -482,24 +467,24 @@ void MainWindow::sqlQuery(QTcpSocket *socket,QByteArray data)
         QSqlQuery query(db);
         QString sql;
         if(type=="same_account"){
-            QString account=qstr_list[1];
-            sql=QString("select id from account where account=:account;");
+            QString account = qstr_list[1];
+            sql = QString("select id from account where account=:account;");
             query.prepare(sql);
             query.bindValue(":account",account);
             if(query.exec() && query.next()){
                 qDebug()<<"数据查询成功";
                 int id=query.value("id").toInt();
-                sendMsg(socket,QString::number(id).toUtf8(),'s');
+                sendMsg(socket,'/'+QString::number(id).toUtf8(),'s');
             }else{
                 QString error=query.lastError().text();
                 qDebug()<<"same_account sql语句执行失败"<<error;
                 sendMsg(socket,error.toUtf8(),'f');
             }
         }else if(type=="login"){
-            QString account=qstr_list[1];
-            QString password=qstr_list[3];
+            QString account = qstr_list[1];
+            QString password = qstr_list[3];
             qDebug()<<"account"<<account<<"password"<<password;
-            sql=QString("select id from account where account=:account and password=:password;");
+            sql = QString("select id from account where account=:account and password=:password;");
             query.prepare(sql);
             query.bindValue(":account",account);
             query.bindValue(":password",password);
@@ -714,6 +699,16 @@ void MainWindow::sqlQuery(QTcpSocket *socket,QByteArray data)
             }else{
                 sendMsg(socket,"",'f');
             }
+        }else if(type=="like_user"){
+            int id = qstr_list[1].toInt();
+            QString sql=QString("update account set likes=likes+1 where id=:id;");
+            query.prepare(sql);
+            query.bindValue(":id",id);
+            if(query.exec()){
+                sendMsg(socket,"",'s');
+            }else{
+                sendMsg(socket,"",'f');
+            }
         }else if(type=="create_chatgroup"){
             QString name = qstr_list[1];
             int owner =  qstr_list[3].toInt();
@@ -732,6 +727,12 @@ void MainWindow::sqlQuery(QTcpSocket *socket,QByteArray data)
                     QByteArray content = "/" + QString::number(id_group).toUtf8();
                     sendMsg(socket,content,'s');
 
+                    GroupMember member;
+                    member.id = owner;
+                    member.role = 3;
+                    QList<GroupMember> members;
+                    members.append(member);
+                    this->map_to_members.insert(id_group,members);
                     qDebug()<<QString("为%1创建群聊成功,群聊id%2").arg(owner).arg(id_group);
                 }else{
                     sendMsg(socket,"",'f');
@@ -801,6 +802,16 @@ void MainWindow::sqlQuery(QTcpSocket *socket,QByteArray data)
             }else{
                 sendMsg(socket,"",'f');
             }
+        }else if(type=="members_of_chatgroup"){
+            int id_group = qstr_list[1].toInt();
+            QStringList list;
+            auto members = map_to_members.value(id_group);
+            for(auto& member : members){
+                list.append(QString::number(member.id));
+                list.append(QString::number(member.role));
+            }
+            QByteArray content = '/'+list.join('/').toUtf8();
+            sendMsg(socket,content,'s');
         }else{
             qDebug()<<"未能识别的业务类型:"<<type;
             sendMsg(socket,"业务错误",'f');
@@ -831,3 +842,4 @@ QString MainWindow::handleDataHead(QByteArray &data, const QChar &split)
     }
     return result;
 }
+

@@ -16,7 +16,7 @@ public:
     ~MainWindow();
 
     struct GroupMember{
-        GroupMember();
+        GroupMember(){};
         GroupMember(int id,int role):id(id),role(role){};
         // bool operator==(const MainWindow::GroupMember& other)const{
         //     return this->id == other.id;
